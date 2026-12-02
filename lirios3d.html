@@ -1,0 +1,595 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Lirios 3D</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { display: block; cursor: grab; touch-action: none; }
+  canvas:active { cursor: grabbing; }
+  #msg {
+    position: fixed; left: 0; right: 0; bottom: calc(6vh + env(safe-area-inset-bottom)); text-align: center;
+    font: italic 600 clamp(28px, 6vh, 64px) Georgia, "Times New Roman", serif;
+    color: #ffe3ef; text-shadow: 0 0 18px #ff4f9a, 0 0 40px #ff4f9a88;
+    opacity: 0; transition: opacity 2s; pointer-events: none;
+  }
+  #ayuda {
+    position: fixed; left: 0; right: 0; top: calc(2vh + env(safe-area-inset-top)); text-align: center;
+    font: 13px system-ui, sans-serif; color: #ffffff70; pointer-events: none;
+    transition: opacity 2s;
+  }
+  #inicio {
+    position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    background: #000; color: #ffd6e6; font: 18px system-ui, sans-serif; cursor: pointer; z-index: 5;
+    transition: opacity 1.2s;
+  }
+  #inicio .corazon { font-size: 64px; color: #ff1f3d; text-shadow: 0 0 24px #ff1f3d; animation: latido 1.1s infinite; }
+  @keyframes latido { 0%,100% { transform: scale(1); } 15% { transform: scale(1.18); } 30% { transform: scale(1); } 45% { transform: scale(1.1); } }
+  #inicio.fuera { opacity: 0; pointer-events: none; }
+  #aviso { color: #ffffff80; font-size: 13px; margin-top: 14px; max-width: 80vw; text-align: center; }
+  #elegir { margin-top: 10px; padding: 8px 16px; border: 1px solid #ff6b8f; border-radius: 20px; font-size: 14px; color: #ff9fb7; cursor: pointer; }
+  #elegir input { display: none; }
+  #panel {
+    position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(2vh + env(safe-area-inset-bottom));
+    width: min(92vw, 520px); background: #140008dd; border: 1px solid #ff3355; border-radius: 14px;
+    color: #ffd0da; font: 13px system-ui, sans-serif; padding: 10px 12px; text-align: center; z-index: 6;
+  }
+  #panel button { background: #2a0010; color: #ffb3c2; border: 1px solid #ff3355; border-radius: 10px;
+                  padding: 6px 12px; margin: 4px; font-size: 14px; cursor: pointer; }
+  #panel #bMarca { font-size: 30px; padding: 6px 28px; color: #ff1f3d; }
+  #lista { font: 12px monospace; color: #ff8fa5; word-break: break-all; margin: 4px 0; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="inicio">
+  <div class="corazon">&#9829;</div>
+  <p>Toca para empezar</p>
+  <div id="aviso"></div>
+  <label id="elegir" hidden>Elegir canción<input type="file" accept="audio/*"></label>
+</div>
+<audio id="musica" preload="auto"></audio>
+<div id="msg"></div>
+<div id="ayuda"></div>
+<div id="panel" hidden>
+  <div><b>Modo marcar</b> · toca el corazón (o la tecla L) justo cuando suene "love you"</div>
+  <button id="bMarca">&#9829;</button>
+  <div id="lista"></div>
+  <button id="bCopiar">Copiar</button> <button id="bBorrar">Borrar</button> <button id="bListo">Listo</button>
+</div>
+<script>
+// ================= Cosas que puedes cambiar =================
+const MENSAJE   = "";          // texto final (vacío = sin texto)
+const GIRO      = 0.22;        // velocidad del giro automático
+const CALIDAD_PC  = 1;         // 0.5 = más rápido, 1.5 = más detalle (PC potente)
+const CALIDAD_CEL = 0.55;      // calidad en celulares / iPhone
+const MOVIL = matchMedia("(pointer: coarse)").matches || /iPhone|iPad|Android/i.test(navigator.userAgent);
+const CALIDAD = MOVIL ? CALIDAD_CEL : CALIDAD_PC;
+const CANCION   = "cancion.mp3"; // archivo de audio en la MISMA carpeta que este html
+const DESDE_SEG = 135;         // segundo desde el que empieza la canción (2:15 = 135)
+const RETRASO_LOVE = 8;        // los "love you" salen estos segundos después
+const CRECE_TALLO = 3.5;       // duración (en tiempo de planta) del crecimiento del tallo; más = más lento
+const VEL_CRECER = 0.6;        // velocidad con la que crecen los lirios (1 = rápido, 0.5 = lento)
+const TEXTO_AMOR = "love you";
+// Segundos de la canción en los que suena "love you". Ahí salen ráfagas de letreros.
+// Márcalos fácil: abre la página, presiona la tecla M (o agrega #marcar al final de la
+// dirección) y toca el corazón cada vez que lo escuches. Luego "Copiar" y pégalo aquí.
+const MOMENTOS_LOVE = [135.1, 136.1, 137.2, 143.1, 144.2, 145.3, 146.4,
+                       206.2, 208.4, 210.7, 212.9, 214.6, 215.8, 216.9, 218.0, 219.1];
+const MAX_TEXTOS = 28;         // cuántos "love you" a la vez como máximo (en pantalla grande)
+// Tipos de lirio: colores de 0 a 1 (R, G, B)
+const TIPOS = {
+  stargazer: { base: [1, .2, .52], borde: [1, .93, .97], bordeF: .85, garganta: [.78, .92, .38],
+               nervio: [1, .62, .82], manchas: [.42, .02, .14], nManchas: 34 },
+  blanco:    { base: [1, .98, .94], borde: [1, 1, 1], bordeF: 0, garganta: [.72, .9, .38],
+               nervio: [1, 1, .88], manchas: [.85, .75, .35], nManchas: 0 },
+  tigre:     { base: [1, .4, .05], borde: [1, .55, .12], bordeF: .4, garganta: [1, .72, .22],
+               nervio: [1, .62, .25], manchas: [.16, .03, .02], nManchas: 48 },
+};
+// ============================================================
+
+const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+const nit = document.createElement("canvas"), nctx = nit.getContext("2d");
+const g1 = document.createElement("canvas"), g1c = g1.getContext("2d");
+const g2 = document.createElement("canvas"), g2c = g2.getContext("2d");
+const msg = document.getElementById("msg"), ayuda = document.getElementById("ayuda");
+
+const rand = (a, b) => a + Math.random() * (b - a);
+const ease = x => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
+const smooth = (a, b, x) => ease((x - a) / (b - a));
+const mix = (p, q, t) => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t];
+const norm = v => { const l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; };
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const bez = (p0, p1, p2, t) => {
+  const u = 1 - t;
+  return [0, 1, 2].map(i => u * u * p0[i] + 2 * u * t * p1[i] + t * t * p2[i]);
+};
+const LUZ = norm([0.5, 0.8, -0.6]);
+
+// ---------------- Pantalla y cámara ----------------
+let W, H, RW, RH, img, px, zb, F;
+let cyaw, syaw, cpit, spit, DIST = 9.5;
+const OBJ = [0, 0.7, 0];
+
+function medidas() {
+  W = cv.width = innerWidth; H = cv.height = innerHeight;
+  const esc = MOVIL ? 0.9 : 1.25 / CALIDAD;
+  RW = nit.width = Math.round(W / esc); RH = nit.height = Math.round(H / esc);
+  g1.width = Math.round(RW / 3); g1.height = Math.round(RH / 3);
+  g2.width = Math.round(RW / 8); g2.height = Math.round(RH / 8);
+  img = nctx.createImageData(RW, RH);
+  px = new Uint32Array(img.data.buffer);
+  zb = new Float32Array(RW * RH);
+  F = Math.min(RH * 1.15, RW * (RW < RH ? 1.4 : 0.95));
+}
+
+// Proyecta un punto 3D y lo pinta (con z-buffer: lo de adelante tapa lo de atrás)
+function punto(x, y, z, r, g, b, grande) {
+  x -= OBJ[0]; y -= OBJ[1]; z -= OBJ[2];
+  const x1 = x * cyaw + z * syaw, z1 = -x * syaw + z * cyaw;
+  const y2 = y * cpit - z1 * spit, z2 = y * spit + z1 * cpit + DIST;
+  if (z2 < 0.5) return;
+  const k = F / z2, sx = (RW / 2 + x1 * k) | 0, sy = (RH / 2 - y2 * k) | 0;
+  if (sx < 0 || sy < 0 || sx >= RW - 1 || sy >= RH - 1) return;
+  const niebla = Math.min(1, Math.max(0.45, 1.35 - (z2 - DIST) * 0.12));
+  r = Math.min(255, r * niebla * 255) | 0;
+  g = Math.min(255, g * niebla * 255) | 0;
+  b = Math.min(255, b * niebla * 255) | 0;
+  const col = 0xff000000 | (b << 16) | (g << 8) | r;
+  let i = sy * RW + sx;
+  if (z2 < zb[i]) { zb[i] = z2; px[i] = col; }
+  if (!grande) return;
+  i++;      if (z2 < zb[i]) { zb[i] = z2; px[i] = col; }
+  i += RW;  if (z2 < zb[i]) { zb[i] = z2; px[i] = col; }
+  i--;      if (z2 < zb[i]) { zb[i] = z2; px[i] = col; }
+}
+
+// ---------------- Perfil curvo de pétalos y hojas ----------------
+// Recorre la lámina a lo largo de u (0 = base, 1 = punta). beta es el ángulo
+// respecto al plano "horizontal" de la flor: alto al inicio (copa) y negativo
+// al final (la punta se enrolla hacia atrás, típico del lirio).
+const NL = 48;
+function perfil(L, r0, betaDe) {
+  const R = new Float32Array(NL + 1), Z = new Float32Array(NL + 1),
+        CB = new Float32Array(NL + 1), SB = new Float32Array(NL + 1);
+  let r = r0, z = 0; const ds = L / NL;
+  for (let i = 0; i <= NL; i++) {
+    const be = betaDe(i / NL);
+    R[i] = r; Z[i] = z; CB[i] = Math.cos(be); SB[i] = Math.sin(be);
+    r += CB[i] * ds; z += SB[i] * ds;
+  }
+  return { R, Z, CB, SB };
+}
+
+// Pinta una lámina (pétalo u hoja) con base C, eje a, dirección d y lado s
+function lamina(C, a, d, s, P, datos, n, paso, escW, escL) {
+  for (let p = 0; p < n; p += paso) {
+    const u = datos[p], v = datos[p + 1], w = datos[p + 2] * escW;
+    if (u > escL) continue;
+    const fi = u * NL, i0 = Math.min(NL - 1, fi | 0), fr = fi - i0;
+    const rr = P.R[i0] + (P.R[i0 + 1] - P.R[i0]) * fr;
+    const zz = P.Z[i0] + (P.Z[i0 + 1] - P.Z[i0]) * fr;
+    const cb = P.CB[i0], sb = P.SB[i0];
+    const nx = a[0] * cb - d[0] * sb, ny = a[1] * cb - d[1] * sb, nz = a[2] * cb - d[2] * sb;
+    const lado = v * w;
+    const canal = (0.28 * v * v - 0.1) * w + 0.035 * w * Math.sin(u * 38 + datos[p + 6]) * v * v * v * v;
+    const X = C[0] + d[0] * rr + a[0] * zz + s[0] * lado + nx * canal;
+    const Y = C[1] + d[1] * rr + a[1] * zz + s[1] * lado + ny * canal;
+    const Z = C[2] + d[2] * rr + a[2] * zz + s[2] * lado + nz * canal;
+    const luz = 0.34 + 0.8 * Math.abs(nx * LUZ[0] + ny * LUZ[1] + nz * LUZ[2]);
+    punto(X, Y, Z, datos[p + 3] * luz, datos[p + 4] * luz, datos[p + 5] * luz, true);
+  }
+}
+
+// ---------------- Construcción del ramo ----------------
+let flores, tallos, hojas, estrellas, polen, t0;
+
+function colorPetalo(T, u, v, manchas) {
+  const ev = Math.abs(v);
+  let c = mix(T.garganta, T.base, smooth(0.04, 0.32, u));
+  c = mix(c, T.borde, smooth(0.55, 0.97, ev) * T.bordeF);
+  c = mix(c, T.borde, smooth(0.8, 1, u) * T.bordeF * 0.5);
+  if (ev < 0.09 && u < 0.7) c = mix(c, u < 0.25 ? [.6, .9, .35] : T.nervio, 0.65);
+  for (const m of manchas) {
+    const du = u - m[0], dv = (v - m[1]) * 0.32;
+    if (du * du + dv * dv < m[2] * m[2]) return T.manchas;
+  }
+  return c;
+}
+
+function crearFlor(o) {
+  const T = TIPOS[o.tipo];
+  const a = norm(o.a);
+  const ref = Math.abs(a[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
+  const e1 = norm(cross(a, ref)), e2 = cross(a, e1);
+  const n = Math.round((o.capullo ? 2600 : 12000) * CALIDAD);
+  const petalos = [];
+  for (let k = 0; k < 6; k++) {
+    const fase = k * Math.PI / 3 + (o.fase || 0);
+    const d = e1.map((_, i) => e1[i] * Math.cos(fase) + e2[i] * Math.sin(fase));
+    const s = cross(a, d);
+    const Wk = (k % 2 ? 0.3 : 0.25);
+    const manchas = [];
+    for (let i = 0; i < T.nManchas; i++)
+      manchas.push([rand(0.12, 0.58), rand(-0.55, 0.55), rand(0.008, 0.02)]);
+    const datos = new Float32Array(n * 7);
+    let c = 0;
+    while (c < n) {
+      const u = Math.random(), v = rand(-1, 1);
+      const prof = Math.pow(Math.sin(Math.PI * Math.pow(u, 0.72)), 0.85);
+      if (Math.random() > prof * 0.95 + 0.05) continue;
+      const col = colorPetalo(T, u, v, manchas);
+      datos.set([u, v, Wk * prof, col[0], col[1], col[2], k * 1.7], c * 7);
+      c++;
+    }
+    petalos.push({ d, s, datos, interno: k % 2 === 1 });
+  }
+  // estambres: puntos aleatorios a lo largo del filamento y la antera
+  const est = [];
+  for (let j = 0; j < 6; j++) {
+    const fase = j * Math.PI / 3 + Math.PI / 6 + (o.fase || 0);
+    const d = e1.map((_, i) => e1[i] * Math.cos(fase) + e2[i] * Math.sin(fase));
+    est.push({ d, s: cross(a, d), curva: rand(0.85, 1.1) });
+  }
+  return { ...o, T, a, petalos, est, n, dPist: e1 };
+}
+
+function crearRamo() {
+  const base = [0, -3.3, 0], tope = [0, 1.0, 0], ctrl = [0.12, -1.1, 0.05];
+  const tallo = t => bez(base, ctrl, tope, t);
+  const def = [
+    { tipo: "stargazer", C: [0.05, 2.75, -0.4], a: [0.05, 0.8, -0.7], rama: 1.0,  abre: 5.4, L: 1.5 },
+    { tipo: "blanco",    C: [-1.75, 1.9, 0.0],  a: [-0.85, 0.5, -0.25], rama: 0.84, abre: 6.3, L: 1.4, fase: 0.4 },
+    { tipo: "tigre",     C: [1.7, 1.65, 0.35],   a: [0.8, 0.45, -0.2], rama: 0.8,  abre: 7.2, L: 1.35, fase: 0.2 },
+    { tipo: "stargazer", C: [-0.55, 3.5, 0.65], a: [-0.25, 1, 0.35], rama: 0.97, capullo: true, L: 1.05 },
+    { tipo: "blanco",    C: [0.95, 3.2, 0.85],  a: [0.35, 1, 0.3],   rama: 0.93, capullo: true, L: 1.0, fase: 0.5 },
+  ];
+  flores = def.map(crearFlor);
+
+  // tallos: tallo principal + pedúnculos hasta cada flor
+  tallos = [];
+  const tubo = (fn, n, radio, t0, t1, col) => {
+    for (let i = 0; i < n; i++) {
+      const t = Math.random(), p = fn(t);
+      const j = norm([rand(-1, 1), rand(-1, 1), rand(-1, 1)]);
+      const luz = 0.35 + 0.75 * Math.max(0, j[0] * LUZ[0] + j[1] * LUZ[1] + j[2] * LUZ[2]);
+      const c = mix(col[0], col[1], t);
+      tallos.push([p[0] + j[0] * radio, p[1] + j[1] * radio, p[2] + j[2] * radio,
+                   t0 + (t1 - t0) * t, c[0] * luz, c[1] * luz, c[2] * luz]);
+    }
+  };
+  tubo(tallo, 9000 * CALIDAD, 0.055, 0, CRECE_TALLO, [[.1, .38, .12], [.25, .65, .25]]);
+  for (const f of flores) {
+    const r = tallo(f.rama * 0.98);
+    const p1 = f.C.map((v, i) => v - f.a[i] * 0.75);
+    const ped = t => bez(r, p1, f.C, t);
+    f.inicio = CRECE_TALLO * 0.8 + f.rama * 0.8;
+    tubo(ped, 2200 * CALIDAD, 0.032, f.inicio, f.inicio + CRECE_TALLO * 0.45, [[.25, .62, .25], [.45, .78, .3]]);
+    f.visible = f.inicio + CRECE_TALLO * 0.43;
+  }
+
+  // hojas largas y angostas alrededor del tallo (en espiral)
+  hojas = [];
+  const P = perfil(1, 0, u => (0.95 - 1.5 * Math.pow(u, 1.2)));
+  for (let i = 0; i < 13; i++) {
+    const t = 0.1 + i * 0.05, Q = tallo(t);
+    const ang = i * 2.4;
+    const d = norm([Math.cos(ang), 0, Math.sin(ang)]);
+    const a = [0, 1, 0], s = cross(a, d);
+    const n = Math.round(2600 * CALIDAD), datos = new Float32Array(n * 7);
+    const L = rand(1.0, 1.35) * (1 - t * 0.5);
+    for (let c = 0; c < n; c++) {
+      const u = Math.random(), v = rand(-1, 1);
+      const prof = Math.pow(Math.sin(Math.PI * Math.pow(u, 0.55)), 1.1);
+      const ev = Math.abs(v);
+      let col = mix([.08, .32, .1], [.3, .75, .28], smooth(0, 0.6, u));
+      col = mix(col, [.12, .42, .14], smooth(0.5, 1, ev) * 0.6);
+      if (ev < 0.1) col = mix(col, [.55, .9, .45], 0.5);
+      datos.set([u, v, 0.13 * prof * L, col[0], col[1], col[2], i], c * 7);
+    }
+    hojas.push({ Q, a, d, s, datos, n, L, t: t * CRECE_TALLO + 0.1, P: perfil(L, 0.04, u => (0.95 - 1.5 * Math.pow(u, 1.2))) });
+  }
+
+  estrellas = [];
+  for (let i = 0; i < 1400; i++) {
+    const v = norm([rand(-1, 1), rand(-1, 1), rand(-1, 1)]), R = rand(25, 40);
+    estrellas.push([v[0] * R, v[1] * R, v[2] * R, rand(0, 6.3), rand(0.4, 1)]);
+  }
+  polen = [];
+  for (let i = 0; i < 420; i++)
+    polen.push([rand(-2.5, 2.5), rand(-1, 4), rand(-2, 2), rand(0, 6.3), rand(0.1, 0.35)]);
+
+  t0 = performance.now();
+  msg.style.opacity = 0; msg.textContent = MENSAJE;
+  ayuda.style.opacity = 1;
+}
+
+// ---------------- Dibujo de una flor ----------------
+function dibujarFlor(f, t) {
+  if (t < f.visible) return;
+  const crece = ease((t - f.visible) / 0.8);
+  const b = f.capullo ? 0.04 * ease((t - f.visible - 2) / 3) : ease((t - f.abre) / 3.6);
+  const L = f.L * (0.35 + 0.37 * crece + 0.28 * b);
+  const wf = 0.4 + 0.6 * b;
+  // cerrado: pétalos casi paralelos al eje. abierto: copa que se curva hacia atrás.
+  const betaAb = u => 0.95 - 1.75 * Math.pow(u, 1.25);
+  const Pext = perfil(L, 0.035 * L, u => 1.5 * (1 - b) + betaAb(u) * b);
+  const Pint = perfil(L * 0.95, 0.03 * L, u => 1.5 * (1 - b) + (betaAb(u) + 0.08) * b);
+  const paso = 1 * 7;
+  for (const p of f.petalos)
+    lamina(f.C, f.a, p.d, p.s, p.interno ? Pint : Pext, p.datos, p.datos.length, paso, wf * L, 1);
+
+  // estambres, pistilo y polen aparecen cuando la flor ya abrió
+  const e = ease((b - 0.55) / 0.45);
+  if (e <= 0) return;
+  const a = f.a, Ls = L * 0.78 * e;
+  for (const s of f.est) {
+    for (let i = 0; i < 260 * CALIDAD; i++) {
+      const q = Math.random();
+      const x = f.C[0] + a[0] * Ls * 0.8 * q + s.d[0] * Ls * 0.5 * Math.pow(q, 1.7) * s.curva;
+      const y = f.C[1] + a[1] * Ls * 0.8 * q + s.d[1] * Ls * 0.5 * Math.pow(q, 1.7) * s.curva;
+      const z = f.C[2] + a[2] * Ls * 0.8 * q + s.d[2] * Ls * 0.5 * Math.pow(q, 1.7) * s.curva;
+      punto(x, y, z, .82, .95, .62, false);
+    }
+    const tx = f.C[0] + a[0] * Ls * 0.8 + s.d[0] * Ls * 0.5 * s.curva;
+    const ty = f.C[1] + a[1] * Ls * 0.8 + s.d[1] * Ls * 0.5 * s.curva;
+    const tz = f.C[2] + a[2] * Ls * 0.8 + s.d[2] * Ls * 0.5 * s.curva;
+    for (let i = 0; i < 380 * CALIDAD; i++) {   // antera alargada, de lado
+      const q = rand(-1, 1), r = 0.028 * L * Math.sqrt(1 - q * q);
+      const j = norm([rand(-1, 1), rand(-1, 1), rand(-1, 1)]);
+      const luz = 0.5 + 0.6 * Math.max(0, j[0] * LUZ[0] + j[1] * LUZ[1] + j[2] * LUZ[2]);
+      punto(tx + s.s[0] * q * 0.085 * L + j[0] * r, ty + s.s[1] * q * 0.085 * L + j[1] * r,
+            tz + s.s[2] * q * 0.085 * L + j[2] * r, .78 * luz, .3 * luz, .07 * luz, true);
+    }
+  }
+  const Lp = L * 0.9 * e;     // pistilo con estigma de tres lóbulos
+  for (let i = 0; i < 500 * CALIDAD; i++) {
+    const q = Math.random();
+    punto(f.C[0] + a[0] * Lp * q + f.dPist[0] * 0.1 * L * q * q,
+          f.C[1] + a[1] * Lp * q + f.dPist[1] * 0.1 * L * q * q,
+          f.C[2] + a[2] * Lp * q + f.dPist[2] * 0.1 * L * q * q, .62, .86, .42, true);
+  }
+  const sx = f.C[0] + a[0] * Lp + f.dPist[0] * 0.1 * L, sy = f.C[1] + a[1] * Lp + f.dPist[1] * 0.1 * L,
+        sz = f.C[2] + a[2] * Lp + f.dPist[2] * 0.1 * L;
+  for (let i = 0; i < 300 * CALIDAD; i++) {
+    const j = norm([rand(-1, 1), rand(-1, 1), rand(-1, 1)]), r = 0.045 * L * Math.cbrt(Math.random());
+    punto(sx + j[0] * r, sy + j[1] * r, sz + j[2] * r, .55, .78, .3, true);
+  }
+}
+
+// ---------------- Letreros "love you" pixelados (fondo) ----------------
+// El texto se escribe en un lienzo diminuto SIN suavizado; cada píxel encendido
+// se dibuja como un cuadradito rojo (estilo pantalla LED), detrás del ramo.
+const fuenteP = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+const mapaTexto = (() => {
+  const c = fuenteP, alto = 9;
+  c.font = "bold 9px Verdana, Arial, sans-serif";
+  const ancho = Math.ceil(c.measureText(TEXTO_AMOR).width) + 2;
+  c.canvas.width = ancho; c.canvas.height = alto + 3;
+  c.font = "bold 9px Verdana, Arial, sans-serif";
+  c.textBaseline = "top"; c.fillStyle = "#fff";
+  c.fillText(TEXTO_AMOR, 1, 1);
+  const d = c.getImageData(0, 0, ancho, alto + 3).data, celdas = [];
+  for (let y = 0; y < alto + 3; y++)
+    for (let x = 0; x < ancho; x++)
+      if (d[(y * ancho + x) * 4 + 3] > 110) celdas.push([x, y]);
+  return { celdas, ancho, alto: alto + 3 };
+})();
+
+let letreros = [], proxLetrero = RETRASO_LOVE;
+function nuevoLetrero(t, fuerte) {
+  const k = Math.max(2, Math.round(rand(1.6, 2.8) * Math.min(RW, RH) / 560)); // tamaño del "píxel"
+  const w = mapaTexto.ancho * k, h = mapaTexto.alto * k;
+  let x, y, ok = false;
+  for (let i = 0; i < 14 && !ok; i++) {   // busca un lugar sin chocar con otros
+    x = rand(0, RW - w); y = rand(0, RH - h); ok = true;
+    for (const L of letreros)
+      if (x < L.x + L.w + 8 && x + w + 8 > L.x && y < L.y + L.h + 6 && y + h + 6 > L.y) { ok = false; break; }
+  }
+  if (!ok) return;
+  letreros.push({ x: x | 0, y: y | 0, w, h, k, nace: t, fase: rand(0, 6.3),
+                  vida: fuerte ? rand(2.8, 4.2) : rand(4.5, 8),
+                  vel: fuerte ? 0.45 : 1.1,
+                  tono: fuerte ? 1 : rand(0.55, 0.8) });
+}
+
+let cola = [], ultimoSt = -1;
+function rafaga(t, maxL) {
+  const n = Math.round(maxL * 0.6);
+  for (let i = 0; i < n; i++) cola.push(t + i * 0.045);
+  cola.sort((a, b) => a - b);
+}
+function tiempoCancion(t) {
+  return (!musica.paused && musica.readyState >= 2) ? musica.currentTime : DESDE_SEG + t;
+}
+function momentos() {
+  try {
+    const g = JSON.parse(localStorage.getItem("lirios_momentos") || "null");
+    if (g && g.length) return g;
+  } catch (e) {}
+  return MOMENTOS_LOVE;
+}
+
+function dibujarLetreros(t) {
+  const maxL = Math.max(10, Math.round(MAX_TEXTOS * Math.min(1, (RW * RH) / (1000 * 600))));
+  const sincro = momentos().length > 0;
+  // de fondo: pocos letreros tenues si hay momentos marcados; si no, como antes
+  if (t > proxLetrero) {
+    if (letreros.length < (sincro ? Math.round(maxL * 0.25) : maxL)) nuevoLetrero(t);
+    proxLetrero = t + (sincro ? rand(0.7, 1.5) : rand(0.12, 0.45));
+  }
+  // ráfagas sincronizadas con la canción
+  const st = tiempoCancion(t);
+  for (const m0 of momentos()) { const m = m0 + RETRASO_LOVE; if (ultimoSt < m - 0.1 && st >= m - 0.1 && st - m < 1) rafaga(t, maxL); }
+  ultimoSt = st;
+  while (cola.length && cola[0] <= t) { cola.shift(); if (letreros.length < maxL * 1.3) nuevoLetrero(t, true); }
+  letreros = letreros.filter(L => t - L.nace < L.vida);
+  for (const L of letreros) {
+    const edad = t - L.nace;
+    const escrito = Math.min(1, edad / L.vel) * mapaTexto.ancho;          // se escribe letra por letra
+    let b = Math.min(1, (L.vida - edad) / 1.2) * (0.6 + 0.4 * Math.sin(t * 5 + L.fase));
+    if (Math.random() < 0.03) b *= 0.25;                                  // parpadeo
+    b *= L.tono * 0.85;
+    const R = 255 * b | 0, G = 25 * b | 0, B = 45 * b | 0;
+    const col = 0xff000000 | (B << 16) | (G << 8) | R;
+    const lado = L.k > 2 ? L.k - 1 : L.k;                                 // hueco entre "LEDs"
+    for (const [cx, cy] of mapaTexto.celdas) {
+      if (cx > escrito) continue;
+      const x0 = L.x + cx * L.k, y0 = L.y + cy * L.k;
+      for (let yy = 0; yy < lado; yy++) {
+        let i = (y0 + yy) * RW + x0;
+        for (let xx = 0; xx < lado; xx++, i++) px[i] = col;
+      }
+    }
+  }
+}
+
+// ---------------- Música ----------------
+const musica = document.getElementById("musica"), inicio = document.getElementById("inicio");
+const aviso = document.getElementById("aviso"), elegir = document.getElementById("elegir");
+// Se carga como blob para que siempre se pueda saltar al minuto 2
+// (si se abre con doble clic, fetch falla y se usa el archivo directo).
+let audioListo = false;
+fetch(CANCION).then(r => { if (!r.ok) throw 0; return r.blob(); })
+  .then(b => { musica.src = URL.createObjectURL(b); })
+  .catch(() => { musica.src = CANCION; })
+  .finally(() => { audioListo = true; });
+musica.addEventListener("error", () => {
+  aviso.textContent = `No encontré "${CANCION}" junto a este archivo. Puedes elegir la canción aquí (o empezar sin música):`;
+  elegir.hidden = false;
+});
+elegir.addEventListener("click", e => e.stopPropagation());
+elegir.querySelector("input").addEventListener("change", e => {
+  const archivo = e.target.files[0];
+  if (!archivo) return;
+  musica.src = URL.createObjectURL(archivo);
+  aviso.textContent = "Listo: " + archivo.name + ". Toca para empezar.";
+  elegir.hidden = true;
+});
+function sonar() {
+  // En iPhone, play() tiene que llamarse justo en el toque; el salto a 2:20 se hace apenas se pueda.
+  const saltar = () => { try { musica.currentTime = DESDE_SEG; } catch (e) {} };
+  musica.play().catch(() => {});
+  if (musica.readyState >= 1) saltar();
+  else musica.addEventListener("loadedmetadata", saltar, { once: true });
+}
+let empezado = false;
+inicio.addEventListener("click", () => {
+  if (empezado || !audioListo) return;
+  empezado = true;
+  inicio.classList.add("fuera");
+  sonar();
+  crearRamo();
+  requestAnimationFrame(cuadro);
+});
+
+// ---------------- Bucle principal ----------------
+let yawMano = 0, pitch = -0.22, arrastrando = false, ux = 0, uy = 0;
+
+function cuadro(ahora) {
+  const t = (ahora - t0) / 1000;
+  const yaw = t * GIRO + yawMano;
+  cyaw = Math.cos(yaw); syaw = Math.sin(yaw); cpit = Math.cos(pitch); spit = Math.sin(pitch);
+
+  px.fill(0xff000000);
+  zb.fill(1e9);
+
+  for (const e of estrellas) {
+    const b = e[4] * (0.35 + 0.3 * Math.sin(t * 1.5 + e[3]));
+    punto(e[0], e[1], e[2], b * .8, b * .85, b, false);
+  }
+  dibujarLetreros(t);
+  const tp = t * VEL_CRECER;   // tiempo de la planta (más lento = crece más despacio)
+  for (const p of tallos) if (p[3] < tp) punto(p[0], p[1], p[2], p[4], p[5], p[6], true);
+  for (const h of hojas) {
+    const c = ease((tp - h.t) / 1.2);
+    if (c > 0) lamina(h.Q, h.a, h.d, h.s, h.P, h.datos, h.datos.length, 7, 1, c);
+  }
+  for (const f of flores) dibujarFlor(f, tp);
+
+  // polen brillante flotando
+  if (tp > 8) {
+    const a = ease((tp - 8) / 2);
+    for (const p of polen) {
+      const y = ((p[1] + t * p[4] + 1) % 5) - 1;
+      const tw = a * (0.5 + 0.5 * Math.sin(t * 3 + p[3]));
+      punto(p[0] + Math.sin(t * 0.5 + p[3]) * 0.2, y, p[2], tw * 1, tw * .85, tw * .45, false);
+    }
+  }
+
+  nctx.putImageData(img, 0, 0);
+
+  // imagen nítida + dos capas de brillo (bloom) para el efecto neón
+  ctx.globalCompositeOperation = "source-over";
+  ctx.globalAlpha = 1;
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(nit, 0, 0, W, H);
+  g1c.filter = "blur(3px)"; g1c.clearRect(0, 0, g1.width, g1.height); g1c.drawImage(nit, 0, 0, g1.width, g1.height);
+  g2c.filter = "blur(4px)"; g2c.clearRect(0, 0, g2.width, g2.height); g2c.drawImage(nit, 0, 0, g2.width, g2.height);
+  ctx.globalCompositeOperation = "lighter";
+  ctx.globalAlpha = 0.45; ctx.drawImage(g1, 0, 0, W, H);
+  ctx.globalAlpha = 0.55; ctx.drawImage(g2, 0, 0, W, H);
+
+  if (MENSAJE && t > 9.5) msg.style.opacity = 1;
+  if (t > 6) ayuda.style.opacity = 0;
+  requestAnimationFrame(cuadro);
+}
+
+// ---------------- Controles ----------------
+cv.addEventListener("pointerdown", e => { arrastrando = true; ux = e.clientX; uy = e.clientY; cv.setPointerCapture(e.pointerId); });
+cv.addEventListener("pointermove", e => {
+  if (!arrastrando) return;
+  yawMano += (e.clientX - ux) * 0.008;
+  pitch = Math.max(-1.2, Math.min(0.6, pitch - (e.clientY - uy) * 0.006));
+  ux = e.clientX; uy = e.clientY;
+});
+let ultimoToque = 0, movido = 0;
+cv.addEventListener("pointerdown", () => { movido = 0; });
+cv.addEventListener("pointermove", e => { if (arrastrando) movido += Math.abs(e.movementX || 0) + Math.abs(e.movementY || 0); });
+cv.addEventListener("pointerup", () => {
+  arrastrando = false;
+  if (movido > 12) return;
+  const ahora = performance.now();
+  if (ahora - ultimoToque < 330) { reiniciar(); ultimoToque = 0; } else ultimoToque = ahora;   // doble toque / doble clic
+});
+cv.addEventListener("pointercancel", () => arrastrando = false);
+cv.addEventListener("wheel", e => { DIST = Math.max(4, Math.min(18, DIST * (1 + e.deltaY * 0.001))); e.preventDefault(); }, { passive: false });
+function reiniciar() { crearRamo(); letreros = []; cola = []; ultimoSt = -1; proxLetrero = RETRASO_LOVE; sonar(); }
+
+// ---------------- Modo marcar (para sincronizar con la canción) ----------------
+const panel = document.getElementById("panel"), lista = document.getElementById("lista");
+let marcas = [];
+try { marcas = JSON.parse(localStorage.getItem("lirios_momentos") || "[]"); } catch (e) {}
+function verLista() { lista.textContent = marcas.length ? marcas.join(", ") : "(todavía no marcaste nada)"; }
+function guardar() { try { localStorage.setItem("lirios_momentos", JSON.stringify(marcas)); } catch (e) {} verLista(); }
+function marcar() {
+  const m = Math.round((musica.currentTime - 0.15) * 10) / 10;   // descuenta un poquito el tiempo de reacción
+  if (!(m > 0)) return;
+  marcas.push(m); marcas.sort((a, b) => a - b); guardar();
+  rafaga((performance.now() - t0) / 1000, 18);                    // muestra la ráfaga al instante
+}
+function modoMarcar(si) { panel.hidden = !si; verLista(); }
+document.getElementById("bMarca").addEventListener("click", marcar);
+document.getElementById("bBorrar").addEventListener("click", () => { marcas = []; guardar(); });
+document.getElementById("bListo").addEventListener("click", () => modoMarcar(false));
+document.getElementById("bCopiar").addEventListener("click", () => {
+  const txt = "const MOMENTOS_LOVE = [" + marcas.join(", ") + "];";
+  (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(
+    () => { lista.textContent = "Copiado: " + txt; },
+    () => { lista.textContent = txt; });
+});
+addEventListener("keydown", e => {
+  if (e.key === "m" || e.key === "M") modoMarcar(panel.hidden);
+  else if ((e.key === "l" || e.key === "L") && !panel.hidden) marcar();
+});
+if (location.hash === "#marcar") modoMarcar(true);
+ayuda.textContent = MOVIL ? "desliza para girar · doble toque para reiniciar"
+                          : "arrastra para girar · rueda para acercar · doble clic para reiniciar";
+addEventListener("resize", medidas);
+
+medidas();
+</script>
+</body>
+</html>
